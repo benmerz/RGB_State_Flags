@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>US Flags Color Clustering (3D with Centroids)</title>
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <style>
+    body {
+      font-family: sans-serif;
+      margin: 20px;
+    }
+    #plot3d {
+      width: 800px;
+      height: 600px;
+      margin-bottom: 30px;
+    }
+    .cluster-list {
+      display: inline-block;
+      vertical-align: top;
+      margin-right: 40px;
+    }
+    .cluster-list h3 {
+      margin: 0 0 8px;
+      font-size: 1em;
+    }
+    .state-item {
+      margin: 4px 0;
+      font-size: 0.9em;
+    }
+    .state-item img {
+      vertical-align: middle;
+      width: 30px;
+      height: 18px;
+      margin-right: 6px;
+      border: 1px solid #ddd;
+    }
+  </style>
+</head>
+<body>
+
+<h1>US Flags Color Clustering (3D with Centroids)</h1>
+<div id="plot3d"></div>
+<div id="clusters"></div>
+
+<script>
+  // 1) TitleCase names with underscores
+  const states = [
+    'Alabama','Alaska','Arizona','Arkansas','California',
+    'Colorado','Connecticut','Delaware','Florida','Georgia',
+    'Hawaii','Idaho','Illinois','Indiana','Iowa',
+    'Kansas','Kentucky','Louisiana','Maine','Maryland',
+    'Massachusetts','Michigan','Minnesota','Mississippi','Missouri',
+    'Montana','Nebraska','Nevada','New_Hampshire','New_Jersey',
+    'New_Mexico','New_York','North_Carolina','North_Dakota','Ohio',
+    'Oklahoma','Oregon','Pennsylvania','Rhode_Island','South_Carolina',
+    'South_Dakota','Tennessee','Texas','Utah','Vermont',
+    'Virginia','Washington','West_Virginia','Wisconsin','Wyoming'
+  ];
+
+  // utility to load one flag and compute its avg color
+  function loadAndAvg(name) {
+    return new Promise((res, rej) => {
+      const img = new Image();
+      img.crossOrigin = 'Anonymous';
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = img.width; c.height = img.height;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0,0,c.width,c.height).data;
+        let r=0,g=0,b=0, count=0;
+        for (let i = 0; i < data.length; i += 4) {
+          r += data[i];
+          g += data[i+1];
+          b += data[i+2];
+          count++;
+        }
+        res({
+          name,
+          url: `flags/${name}.png`,
+          color: [r/count/255, g/count/255, b/count/255]
+        });
+      };
+      img.onerror = () => rej(`Failed to load flags/${name}.png`);
+      img.src = `flags/${name}.png`;
+    });
+  }
+
+  // simple k-means
+  function kmeans(points, k=4, maxIter=50) {
+    const N = points.length;
+    const centroids = [];
+    const used = new Set();
+    while (centroids.length < k) {
+      const i = Math.floor(Math.random() * N);
+      if (!used.has(i)) {
+        used.add(i);
+        centroids.push(points[i].slice());
+      }
+    }
+    let assignments = new Array(N).fill(0);
+
+    for (let iter = 0; iter < maxIter; iter++) {
+      let moved = false;
+      // assign
+      for (let i = 0; i < N; i++) {
+        let best = 0, bd = Infinity;
+        for (let c = 0; c < k; c++) {
+          const d =
+            (points[i][0] - centroids[c][0])**2 +
+            (points[i][1] - centroids[c][1])**2 +
+            (points[i][2] - centroids[c][2])**2;
+          if (d < bd) { bd = d; best = c; }
+        }
+        if (assignments[i] !== best) moved = true;
+        assignments[i] = best;
+      }
+      if (!moved) break;
+      // update
+      const sums = Array(k).fill().map(_ => [0,0,0,0]);
+      for (let i = 0; i < N; i++) {
+        const c = assignments[i];
+        sums[c][0] += points[i][0];
+        sums[c][1] += points[i][1];
+        sums[c][2] += points[i][2];
+        sums[c][3]++;
+      }
+      for (let c = 0; c < k; c++) {
+        if (sums[c][3] > 0) {
+          centroids[c][0] = sums[c][0]/sums[c][3];
+          centroids[c][1] = sums[c][1]/sums[c][3];
+          centroids[c][2] = sums[c][2]/sums[c][3];
+        }
+      }
+    }
+    return { assignments, centroids };
+  }
+
+  // once all flags are loaded & averaged
+  Promise.all(states.map(loadAndAvg))
+    .then(data => {
+      const points = data.map(d => d.color);
+      const names  = data.map(d => d.name);
+      const urls   = data.map(d => d.url);
+
+      // cluster
+      const { assignments, centroids } = kmeans(points, 4);
+      const clusterColors = ['#e41a1c','#377eb8','#4daf4a','#ff7f00'];
+
+      // prepare scatter3d of flag‐points
+      const x = points.map(p=>p[0]);
+      const y = points.map(p=>p[1]);
+      const z = points.map(p=>p[2]);
+
+      const tracePoints = {
+        x, y, z,
+        mode: 'markers',
+        type: 'scatter3d',
+        text: names,
+        marker: {
+          size: 6,
+          color: assignments,
+          colorscale: clusterColors,
+          showscale: false
+        }
+      };
+
+      // centroid markers
+      const cx = centroids.map(c=>c[0]);
+      const cy = centroids.map(c=>c[1]);
+      const cz = centroids.map(c=>c[2]);
+      const traceCentroids = {
+        x: cx, y: cy, z: cz,
+        mode: 'markers',
+        type: 'scatter3d',
+        marker: {
+          size: 12,
+          symbol: 'diamond',
+          color: clusterColors
+        },
+        name: 'Centroids'
+      };
+
+      // lines from each point to its centroid
+      const traceLines = [];
+      for (let c = 0; c < centroids.length; c++) {
+        const lineX = [], lineY = [], lineZ = [];
+        points.forEach((p, i) => {
+          if (assignments[i] === c) {
+            lineX.push(centroids[c][0], p[0], null);
+            lineY.push(centroids[c][1], p[1], null);
+            lineZ.push(centroids[c][2], p[2], null);
+          }
+        });
+        traceLines.push({
+          x: lineX, y: lineY, z: lineZ,
+          mode: 'lines',
+          type: 'scatter3d',
+          line: { color: clusterColors[c], width: 2 },
+          hoverinfo: 'none',
+          showlegend: false
+        });
+      }
+
+      // render Plotly
+      Plotly.newPlot('plot3d',
+        [ tracePoints, traceCentroids, ...traceLines ],
+        {
+          margin: { l:0, r:0, b:0, t:0 },
+          scene: {
+            xaxis:{ title:'R (0–1)' },
+            yaxis:{ title:'G (0–1)' },
+            zaxis:{ title:'B (0–1)' }
+          }
+        }
+      );
+
+      // list out clusters
+      const container = document.getElementById('clusters');
+      const groups = Array(4).fill().map(()=>[]);
+      data.forEach((d,i) => groups[ assignments[i] ].push(d));
+
+      groups.forEach((grp, ci) => {
+        const div = document.createElement('div');
+        div.className = 'cluster-list';
+        div.innerHTML = `<h3>Cluster ${ci+1}</h3>`;
+        grp.forEach(s => {
+          const item = document.createElement('div');
+          item.className = 'state-item';
+          item.innerHTML = `<img src="${s.url}" alt="${s.name}"> ${s.name}`;
+          div.appendChild(item);
+        });
+        container.appendChild(div);
+      });
+    })
+    .catch(err => {
+      console.error(err);
+      alert('Error loading flags – ensure flags folder has PNGs named exactly `Alabama.png`, `New_York.png`, etc.');
+    });
+
+</script>
+</body>
+</html>
